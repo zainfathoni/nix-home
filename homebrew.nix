@@ -27,7 +27,6 @@
     "awscli"
     "bat"
     "bun"
-    "colima"
     "deno"
     "docker-credential-helper-ecr"
     "fabric-ai"
@@ -69,7 +68,6 @@
   homebrew.casks = [
     "1password"
     "actual"
-    "arc"
     "bruno"
     "chatgpt"
     "claude"
