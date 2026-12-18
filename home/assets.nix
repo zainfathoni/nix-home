@@ -11,8 +11,8 @@ let
   # Pin official runtimes with the eMudhra certificate fixes.
   # https://emudhra.we-have-a-problem.com/
   nodeRuntime = pkgs.fetchzip {
-    url = "https://nodejs.org/dist/v26.12.1/node-v26.12.1-darwin-arm64.tar.xz";
-    sha256 = "092l0xjjm01prjyb37q10i75dw2x95h7srm5rwpyrb68zq1zivp1";
+    url = "https://nodejs.org/dist/v26.15.1/node-v26.15.1-darwin-arm64.tar.xz";
+    sha256 = "01816d6hnbnwvpmvqi99pck2l2rf77lnbzh93rhph6giys28gcbl";
   };
   bunRuntime = pkgs.fetchzip {
     url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-darwin-aarch64.zip";
