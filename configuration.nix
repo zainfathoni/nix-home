@@ -186,6 +186,34 @@ in
   #@see https://mynixos.com/nix-darwin/option/system.stateVersion
   system.stateVersion = 5;
 
+  # Remove Nix generations older than 60 days, then the store paths only they
+  # used. `nix.gc` needs `nix.enable`, which is off below for Determinate Nix.
+  # The user agent covers Home Manager generations, and the root daemon covers
+  # system generations. Nix always keeps the active generation.
+  launchd.user.agents.nix-generation-cleanup = {
+    serviceConfig = {
+      Label = "dev.zainf.nix-generation-cleanup";
+      ProgramArguments = [ "/nix/var/nix/profiles/default/bin/nix-collect-garbage" "--delete-older-than" "60d" ];
+      StartCalendarInterval = [{ Weekday = 0; Hour = 3; Minute = 0; }];
+      ProcessType = "Background";
+      LowPriorityIO = true;
+      StandardOutPath = "/Users/zain/Library/Logs/dev.zainf.nix-generation-cleanup.log";
+      StandardErrorPath = "/Users/zain/Library/Logs/dev.zainf.nix-generation-cleanup.log";
+    };
+  };
+
+  launchd.daemons.nix-generation-cleanup = {
+    serviceConfig = {
+      Label = "dev.zainf.nix-generation-cleanup-system";
+      ProgramArguments = [ "/nix/var/nix/profiles/default/bin/nix-collect-garbage" "--delete-older-than" "60d" ];
+      StartCalendarInterval = [{ Weekday = 0; Hour = 4; Minute = 0; }];
+      ProcessType = "Background";
+      LowPriorityIO = true;
+      StandardOutPath = "/var/log/dev.zainf.nix-generation-cleanup.log";
+      StandardErrorPath = "/var/log/dev.zainf.nix-generation-cleanup.log";
+    };
+  };
+
   # Disable nix-darwin's management of the Nix installation
   # error: Determinate detected, aborting activation
   # Determinate uses its own daemon to manage the Nix installation that
