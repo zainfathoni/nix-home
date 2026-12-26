@@ -91,6 +91,30 @@ let
     exit 1
   '';
 
+  # Agents boot simulators for tests and leave them running. Shut down those
+  # booted for a day or more. Device data stays, and Xcode can boot them again.
+  idleSimulatorShutdown = pkgs.writeShellScript "idle-simulator-shutdown" ''
+    set -u
+
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+    [ -d "$DEVELOPER_DIR" ] || exit 0
+
+    # A command-line build or test may be using any booted simulator.
+    if /usr/bin/pgrep -x xcodebuild >/dev/null; then
+      echo "xcodebuild is running, skipping"
+      exit 0
+    fi
+
+    # Each booted simulator has one launchd_sim process whose arguments hold the
+    # device ID. ps prints a "-" in the elapsed time only after a full day.
+    /bin/ps -Ao etime=,command= |
+      /usr/bin/sed -nE 's#^ *[0-9]+-[0-9:]+ +launchd_sim .*/Devices/([0-9A-F-]{36})/.*#\1#p' |
+      while read -r device; do
+        echo "shutting down $device"
+        /usr/bin/xcrun simctl shutdown "$device"
+      done
+  '';
+
 in
 {
   # Remove roots that can validate the compromised eMudhra intermediates.
@@ -179,6 +203,17 @@ in
       ProcessType = "Background";
       StandardOutPath = "/Users/zain/Library/Logs/dev.zainf.ssh-tailnet-serve.log";
       StandardErrorPath = "/Users/zain/Library/Logs/dev.zainf.ssh-tailnet-serve.log";
+    };
+  };
+
+  launchd.user.agents.idle-simulator-shutdown = {
+    command = idleSimulatorShutdown;
+    serviceConfig = {
+      Label = "dev.zainf.idle-simulator-shutdown";
+      StartCalendarInterval = [{ Hour = 4; Minute = 30; }];
+      ProcessType = "Background";
+      StandardOutPath = "/Users/zain/Library/Logs/dev.zainf.idle-simulator-shutdown.log";
+      StandardErrorPath = "/Users/zain/Library/Logs/dev.zainf.idle-simulator-shutdown.log";
     };
   };
 
