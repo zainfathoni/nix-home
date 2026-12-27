@@ -97,15 +97,30 @@ let
     profile=/Users/zain/.local/state/nix/profiles/home-manager
     # Vikas's pre-December 18 rollback. Generation numbers differ on each Mac.
     recovery=/nix/store/v5i10x12d7g1q49z3a1qkdpp8rkmzpka-home-manager-generation
+    active=$(/usr/bin/readlink "$profile")
+    if [[ ! -d $profile || ! $active =~ ^home-manager-[1-9][0-9]*-link$ ]]; then
+      echo "Invalid Home Manager profile: $profile" >&2
+      exit 1
+    fi
     cutoff=$(/bin/date -v-60d +%F)
     history=$(${nixBin}/nix-env --profile "$profile" --list-generations)
     # Like Nix, retain the generation in use at the cutoff as well as current.
-    candidates=$(/usr/bin/awk -v cutoff="$cutoff" '
+    candidates=$(/usr/bin/awk -v cutoff="$cutoff" -v active="$active" '
+      $1 !~ /^[1-9][0-9]*$/ || $1 <= last ||
+      $2 !~ /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/ ||
+      $3 !~ /^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$/ ||
+      (NF != 3 && !(NF == 4 && $4 == "(current)")) { exit 1 }
+      { last = $1 + 0 }
+      NF == 4 {
+        if (active != "home-manager-" $1 "-link") exit 1
+        current++
+      }
       $2 < cutoff {
         if (previous) print previous
-        previous = /\(current\)/ ? 0 : $1
+        previous = NF == 4 ? 0 : $1
       }
-    ' <<< "$history")
+      END { if (current != 1) exit 1 }
+    ' <<< "$history") || { echo "Invalid Home Manager history" >&2; exit 1; }
     remove=()
     for id in $candidates; do
       [[ $id =~ ^[0-9]+$ ]] || exit 1
@@ -127,8 +142,14 @@ let
       echo "Skipping cleanup outside Sunday 04:00–04:59"
       exit 0
     fi
+    system=/nix/var/nix/profiles/system
+    active=$(/usr/bin/readlink "$system")
+    if [[ ! -d $system || ! $active =~ ^system-[1-9][0-9]*-link$ ]]; then
+      echo "Invalid system profile: $system" >&2
+      exit 1
+    fi
     /usr/bin/sudo -n -H -u zain -- ${pruneHomeGenerations}
-    ${nixBin}/nix-env --profile /nix/var/nix/profiles/system --delete-generations 60d
+    ${nixBin}/nix-env --profile "$system" --delete-generations 60d
     # One store-wide pass. All unrooted paths are eligible, including unrelated builds.
     ${nixBin}/nix-store --gc
   '';
