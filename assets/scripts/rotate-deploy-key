@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Replace the SSH key that one app's GitHub workflows use to deploy to rumahberbagi.
 #
-# The private key is never stored: it goes from a temporary folder straight to the
-# GitHub secret SSH_DEPLOY_KEY. This needs your personal key (root on rumahberbagi)
+# No copy of the private key is kept: it goes from a temporary folder straight to
+# the GitHub secret SSH_DEPLOY_KEY. This needs your personal key (root on rumahberbagi)
 # and a gh login that administers the app's repository. It never changes other keys.
 set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: rotate-deploy-key <cukup|homeschooling|kelas|decision-desk> [--finish|--leaked]
+usage: rotate-deploy-key <cukup|homeschooling|kelas> [--finish|--leaked]
 
   (no option)  Add a new key and save it to GitHub. The old key keeps working.
   --finish     Remove the old key, after GitHub has logged in with the new one.
   --leaked     Remove every key of the app first, then add a new one.
+               This does not remove the shared github_actions key.
 EOF
   exit 2
 }
@@ -27,14 +28,12 @@ app=$1
 mode=${2:-rotate}
 [[ $mode == rotate || $mode == --finish || $mode == --leaked ]] || usage
 
-alias_config=$(ssh -G -T rumahberbagi)
-host=$(awk '$1 == "hostname" { print $2 }' <<<"$alias_config")
-alias_user=$(awk '$1 == "user" { print $2 }' <<<"$alias_config")
+host=$(ssh -G -T rumahberbagi | awk '$1 == "hostname" { print $2 }')
 
 environment=
 case $app in
   cukup)
-    repo=zainfathoni/cukup environment=production account=$alias_user
+    repo=zainfathoni/cukup environment=production account=openclaw
     check="gh workflow run deploy-service.yml -R $repo -f operation=preflight -f revision=\$(gh run list -R $repo -w publish-service.yml -b main -s success -L 1 --json headSha -q '.[0].headSha')"
     ;;
   homeschooling)
@@ -44,10 +43,6 @@ case $app in
   kelas)
     repo=zainfathoni/kelas.rumahberbagi.com account=root
     check="gh workflow run deploy-login.yml -R $repo"
-    ;;
-  decision-desk)
-    repo=zainfathoni/bta-notes environment=desk-production account=$alias_user
-    check="open https://github.com/$repo/actions/workflows/desk-deploy.yml and run it with operation 'preflight'"
     ;;
   *) usage ;;
 esac
@@ -88,11 +83,12 @@ mv "$file.new" "$file"
 EOF
 }
 
-# Count logins with a key since a time, except those from this Mac.
+# Count logins with a key after a time, except those from this Mac. The start is one
+# second later, so the test login just before the upload never counts.
 count_logins() {
   server "$account" "$@" <<'EOF'
 set -euo pipefail
-since=$(date -d "$3" '+%Y-%m-%d %H:%M:%S')
+since=$(date -d "@$(($(date -d "$3" +%s) + 1))" '+%Y-%m-%d %H:%M:%S')
 journalctl -q -t sshd -t sshd-session --since "$since" -o cat |
   awk -v account="$1" -v key="$2" -v here="${SSH_CONNECTION%% *}" '
     /^Accepted publickey for / && $4 == account && $6 != here && $NF == key { n++ }
@@ -101,7 +97,6 @@ EOF
 }
 
 server <<<true || die "root login with your personal key failed. If the key is locked, run: ssh-add --apple-use-keychain ~/.ssh/id_ed25519"
-gh api "$secrets_api" --silent || die "this gh login cannot manage the secrets of $repo"
 
 keys=$(list_keys)
 names=$(cut -d' ' -f1 <<<"$keys")
@@ -130,6 +125,7 @@ if [[ $mode == --finish ]]; then
   exit 0
 fi
 
+# Remove leaked keys before anything that needs GitHub.
 if [[ $mode == --leaked && -n $names ]]; then
   # shellcheck disable=SC2086 # one argument for each key name
   remove_keys $names
@@ -137,14 +133,17 @@ if [[ $mode == --leaked && -n $names ]]; then
   echo "Deploys from GitHub stop until the new key is saved. A leaked key could control the server, so check its logins too."
 fi
 
-name=deploy-$app-$(date -u +%Y%m%d%H%M%S)
+gh api "$secrets_api" --silent || die "this gh login cannot read the secrets of $repo, so no new key was added"
+
+# The random digits keep two rotations in the same second apart.
+name=deploy-$app-$(date -u +%Y%m%d%H%M%S)$(printf '%05d' $RANDOM)
 folder=$(mktemp -d "${TMPDIR:-/tmp}/deploy-key.XXXXXX")
 added=
 clean_up() {
   rm -rf "$folder"
   if [[ -n $added ]]; then
     remove_keys "$name" && echo "Stopped before the end. Removed $name from the server." >&2 ||
-      echo "Stopped before the end. $name is still on the server; remove it by hand." >&2
+      echo "Stopped before the end. $name may still be on the server; check authorized_keys of $account." >&2
   fi
 }
 trap clean_up EXIT
@@ -159,15 +158,19 @@ set -euo pipefail
 file=$(getent passwd "$1" | cut -d: -f6)/.ssh/authorized_keys
 exec 9<"${file%/*}"
 flock 9
-[[ -z $(tail -c 1 "$file") ]] || echo >>"$file"
-echo "restrict $2 $3 $4" >>"$file"
+cp -p "$file" "$file.new"
+[[ -z $(tail -c 1 "$file.new") ]] || echo >>"$file.new"
+echo "restrict $2 $3 $4" >>"$file.new"
+mv "$file.new" "$file"
 EOF
 
 ssh "${ssh_options[@]}" -o IdentityAgent=none -i "$folder/key" "$account@$host" \
   'docker version --format "{{.Server.Version}}"' >/dev/null || die "the new key cannot log in and use Docker"
 
-gh secret set SSH_DEPLOY_KEY --repo "$repo" ${environment:+--env "$environment"} <"$folder/key"
+# From here GitHub may hold the new key, even if the upload reports an error.
 added=
+gh secret set SSH_DEPLOY_KEY --repo "$repo" ${environment:+--env "$environment"} <"$folder/key" ||
+  die "GitHub did not confirm the upload of $name. The server keeps it and any older key. Run: rotate-deploy-key $app"
 
 cat <<EOF
 Saved $name to GitHub. The local copy is deleted when this command ends.
