@@ -91,6 +91,48 @@ let
     exit 1
   '';
 
+  nixBin = "/nix/var/nix/profiles/default/bin";
+  pruneHomeGenerations = pkgs.writeShellScript "prune-home-generations" ''
+    set -euo pipefail
+    profile=/Users/zain/.local/state/nix/profiles/home-manager
+    # Vikas's pre-December 18 rollback. Generation numbers differ on each Mac.
+    recovery=/nix/store/v5i10x12d7g1q49z3a1qkdpp8rkmzpka-home-manager-generation
+    cutoff=$(/bin/date -v-60d +%F)
+    history=$(${nixBin}/nix-env --profile "$profile" --list-generations)
+    # Like Nix, retain the generation in use at the cutoff as well as current.
+    candidates=$(/usr/bin/awk -v cutoff="$cutoff" '
+      $2 < cutoff {
+        if (previous) print previous
+        previous = /\(current\)/ ? 0 : $1
+      }
+    ' <<< "$history")
+    remove=()
+    for id in $candidates; do
+      [[ $id =~ ^[0-9]+$ ]] || exit 1
+      target=$(/usr/bin/readlink "$profile-$id-link")
+      if [[ $target != "$recovery" ]]; then
+        remove+=("$id")
+      fi
+    done
+    if (( ''${#remove[@]} )); then
+      ${nixBin}/nix-env --profile "$profile" --delete-generations "''${remove[@]}"
+    fi
+  '';
+
+  cleanupGenerations = pkgs.writeShellScript "cleanup-generations" ''
+    set -euo pipefail
+    # launchd can deliver a missed calendar event when the Mac wakes.
+    now=$(/bin/date +%w-%H)
+    if [[ $now != 0-04 ]]; then
+      echo "Skipping cleanup outside Sunday 04:00–04:59"
+      exit 0
+    fi
+    /usr/bin/sudo -n -H -u zain -- ${pruneHomeGenerations}
+    ${nixBin}/nix-env --profile /nix/var/nix/profiles/system --delete-generations 60d
+    # One store-wide pass. All unrooted paths are eligible, including unrelated builds.
+    ${nixBin}/nix-store --gc
+  '';
+
 in
 {
   # Remove roots that can validate the compromised eMudhra intermediates.
@@ -186,26 +228,11 @@ in
   #@see https://mynixos.com/nix-darwin/option/system.stateVersion
   system.stateVersion = 5;
 
-  # Remove Nix generations older than 60 days, then the store paths only they
-  # used. `nix.gc` needs `nix.enable`, which is off below for Determinate Nix.
-  # The user agent covers Home Manager generations, and the root daemon covers
-  # system generations. Nix always keeps the active generation.
-  launchd.user.agents.nix-generation-cleanup = {
-    serviceConfig = {
-      Label = "dev.zainf.nix-generation-cleanup";
-      ProgramArguments = [ "/nix/var/nix/profiles/default/bin/nix-collect-garbage" "--delete-older-than" "60d" ];
-      StartCalendarInterval = [{ Weekday = 0; Hour = 3; Minute = 0; }];
-      ProcessType = "Background";
-      LowPriorityIO = true;
-      StandardOutPath = "/Users/zain/Library/Logs/dev.zainf.nix-generation-cleanup.log";
-      StandardErrorPath = "/Users/zain/Library/Logs/dev.zainf.nix-generation-cleanup.log";
-    };
-  };
-
+  # Determinate Nix requires nix.enable = false, so nix.gc is unavailable.
   launchd.daemons.nix-generation-cleanup = {
+    command = cleanupGenerations;
     serviceConfig = {
       Label = "dev.zainf.nix-generation-cleanup-system";
-      ProgramArguments = [ "/nix/var/nix/profiles/default/bin/nix-collect-garbage" "--delete-older-than" "60d" ];
       StartCalendarInterval = [{ Weekday = 0; Hour = 4; Minute = 0; }];
       ProcessType = "Background";
       LowPriorityIO = true;
