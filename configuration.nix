@@ -91,6 +91,69 @@ let
     exit 1
   '';
 
+  nixBin = "/nix/var/nix/profiles/default/bin";
+  pruneHomeGenerations = pkgs.writeShellScript "prune-home-generations" ''
+    set -euo pipefail
+    profile=/Users/zain/.local/state/nix/profiles/home-manager
+    # Vikas's pre-December 18 rollback. Generation numbers differ on each Mac.
+    recovery=/nix/store/v5i10x12d7g1q49z3a1qkdpp8rkmzpka-home-manager-generation
+    active=$(/usr/bin/readlink "$profile")
+    if [[ ! -d $profile || ! $active =~ ^home-manager-[1-9][0-9]*-link$ ]]; then
+      echo "Invalid Home Manager profile: $profile" >&2
+      exit 1
+    fi
+    cutoff=$(/bin/date -v-60d +%F)
+    history=$(${nixBin}/nix-env --profile "$profile" --list-generations)
+    # Like Nix, retain the generation in use at the cutoff as well as current.
+    candidates=$(/usr/bin/awk -v cutoff="$cutoff" -v active="$active" '
+      $1 !~ /^[1-9][0-9]*$/ || $1 <= last ||
+      $2 !~ /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/ ||
+      $3 !~ /^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$/ ||
+      (NF != 3 && !(NF == 4 && $4 == "(current)")) { exit 1 }
+      { last = $1 + 0 }
+      NF == 4 {
+        if (active != "home-manager-" $1 "-link") exit 1
+        current++
+      }
+      $2 < cutoff {
+        if (previous) print previous
+        previous = NF == 4 ? 0 : $1
+      }
+      END { if (current != 1) exit 1 }
+    ' <<< "$history") || { echo "Invalid Home Manager history" >&2; exit 1; }
+    remove=()
+    for id in $candidates; do
+      [[ $id =~ ^[0-9]+$ ]] || exit 1
+      target=$(/usr/bin/readlink "$profile-$id-link")
+      if [[ $target != "$recovery" ]]; then
+        remove+=("$id")
+      fi
+    done
+    if (( ''${#remove[@]} )); then
+      ${nixBin}/nix-env --profile "$profile" --delete-generations "''${remove[@]}"
+    fi
+  '';
+
+  cleanupGenerations = pkgs.writeShellScript "cleanup-generations" ''
+    set -euo pipefail
+    # launchd can deliver a missed calendar event when the Mac wakes.
+    now=$(/bin/date +%w-%H)
+    if [[ $now != 0-04 ]]; then
+      echo "Skipping cleanup outside Sunday 04:00–04:59"
+      exit 0
+    fi
+    system=/nix/var/nix/profiles/system
+    active=$(/usr/bin/readlink "$system")
+    if [[ ! -d $system || ! $active =~ ^system-[1-9][0-9]*-link$ ]]; then
+      echo "Invalid system profile: $system" >&2
+      exit 1
+    fi
+    /usr/bin/sudo -n -H -u zain -- ${pruneHomeGenerations}
+    ${nixBin}/nix-env --profile "$system" --delete-generations 60d
+    # One store-wide pass. All unrooted paths are eligible, including unrelated builds.
+    ${nixBin}/nix-store --gc
+  '';
+
 in
 {
   # Remove roots that can validate the compromised eMudhra intermediates.
@@ -185,6 +248,19 @@ in
   # nix-darwin system stateVersion
   #@see https://mynixos.com/nix-darwin/option/system.stateVersion
   system.stateVersion = 5;
+
+  # Determinate Nix requires nix.enable = false, so nix.gc is unavailable.
+  launchd.daemons.nix-generation-cleanup = {
+    command = cleanupGenerations;
+    serviceConfig = {
+      Label = "dev.zainf.nix-generation-cleanup-system";
+      StartCalendarInterval = [{ Weekday = 0; Hour = 4; Minute = 0; }];
+      ProcessType = "Background";
+      LowPriorityIO = true;
+      StandardOutPath = "/var/log/dev.zainf.nix-generation-cleanup.log";
+      StandardErrorPath = "/var/log/dev.zainf.nix-generation-cleanup.log";
+    };
+  };
 
   # Disable nix-darwin's management of the Nix installation
   # error: Determinate detected, aborting activation

@@ -90,6 +90,15 @@
             touch $out
           '';
 
+        generation-cleanup =
+          let
+            cleanup = syntheticDarwin.config.launchd.daemons.nix-generation-cleanup.command;
+          in
+          pkgs.runCommand "generation-cleanup-check" { } ''
+            bash ${./tests/generation-cleanup.sh} ${cleanup}
+            touch $out
+          '';
+
         no-legacy-amux-launcher =
           let
             legacyAmuxAgent = syntheticDarwin.config.launchd.user.agents.amux-launch or null;
